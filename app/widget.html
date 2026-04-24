@@ -265,6 +265,18 @@
             <div class="filter-field date-range-field"><label>From</label><input type="date" id="dateFrom"/></div>
             <div class="filter-field date-range-field"><label>To</label><input type="date" id="dateTo"/></div>
 
+            <!-- Region — admin only, shown/hidden by JS -->
+            <div class="filter-field" id="regionField" style="display:none;">
+              <label>Region</label>
+              <select id="regionSelect">
+                <option value="">All Regions</option>
+                <option value="West">West</option>
+                <option value="East">East</option>
+                <option value="North">North</option>
+                <option value="South">South</option>
+              </select>
+            </div>
+
             <!-- Route — individual routes from OI's ROUTE_EXPANSION -->
             <div class="filter-field">
               <label>Route</label>
@@ -317,8 +329,8 @@
     const userReport      = "My_Users";
     const serviceReport   = "Scan_QR_Service_Request";
     const ESNReport       = "ESN_Scan_QR_Widget";
-    // const REPORT_BASE_URL = "https://creatorapp.zoho.in/wohr_parking/environment/development/service-management/#Report:"; // Development
-    const REPORT_BASE_URL = "https://creatorapp.zoho.in/wohr_parking/service-management/#Report:"; // Production
+    const REPORT_BASE_URL = "https://creatorapp.zoho.in/wohr_parking/environment/development/service-management/#Report:"; // Development
+    // const REPORT_BASE_URL = "https://creatorapp.zoho.in/wohr_parking/service-management/#Report:"; // Production
 
     const ADMIN_ROLES = [
       "Wohr Parking Administrator",
@@ -346,6 +358,13 @@
       "All Kerala"          : ["Kerala 1"],
     };
 
+    const REGION_MAP = {
+      "West":  ["Pune All", "All Mumbai Region", "All Ahmedabad"],
+      "East":  ["All Kolkata"],
+      "North": ["All North Region"],
+      "South": ["All Hyderabad", "All Chennai", "All Bangalore Region", "All Kerala"]
+    };
+
     /* ═══════════════════════════════════════════════════════════
        PERIOD + FILTER STATE — one per section
        OI adds filterTLID / filterTLName on top of supervisor's
@@ -353,7 +372,7 @@
     ═══════════════════════════════════════════════════════════ */
     function blankState(){
       return { period:"this_month", from:null, to:null,
-               filterRoute:"", filterTLID:"", filterTLName:"", filterTechID:"", filterTechName:"" };
+               filterRegion:"", filterRoute:"", filterTLID:"", filterTLName:"", filterTechID:"", filterTechName:"" };
     }
     const periodOther = blankState();
     const periodEsn   = blankState();
@@ -431,11 +450,12 @@
       function updateFilterBadge(t){
         const st=getState(t);
         const badgeId=t==="esn"?"#esnFilterBadge":t==="me"?"#meFilterBadge":"#otherFilterBadge";
-        const hasFilter=st.filterRoute||st.filterTLID||st.filterTechID;
+        const hasFilter=st.filterRegion||st.filterRoute||st.filterTLID||st.filterTechID;
         if(hasFilter){
           const label = st.filterTechName ? st.filterTechName
                        : st.filterTLName  ? st.filterTLName
-                       : st.filterRoute;
+                       : st.filterRoute   ? st.filterRoute
+                       : st.filterRegion;
           $(badgeId).text("🔍 "+label).show();
         } else {
           $(badgeId).hide().text("");
@@ -476,26 +496,37 @@
         return fullyDecode(currentRoute);
       }
 
-      /* Resolve a filterRoute value to a URL param string.
-         Zoho Creator accepts max 6 values — skip Route_Name if >6. */
-      function resolveRouteParam(filterRoute){
-        if(!filterRoute) return routeParamValue();
-        const exp=ROUTE_EXPANSION[filterRoute];
-        if(exp&&exp.length){
-          return exp.length<=6?`[${exp.join(",")}]`:null; // >6 → omit Route_Name
+      /* Resolve route to a URL param string.
+         Zoho Creator accepts max 6 values — skip Route_Name if >6.
+         Accepts the full filter state object so region-only filters work. */
+      function resolveRouteParam(st){
+        if(st.filterRoute){
+          const exp=ROUTE_EXPANSION[st.filterRoute];
+          if(exp&&exp.length){
+            return exp.length<=6?`[${exp.join(",")}]`:null;
+          }
+          return st.filterRoute;
         }
-        return filterRoute; // individual route
+        if(st.filterRegion&&REGION_MAP[st.filterRegion]){
+          const routes=REGION_MAP[st.filterRegion].flatMap(g=>ROUTE_EXPANSION[g]||[g]);
+          return routes.length<=6?`[${routes.join(",")}]`:null;
+        }
+        return routeParamValue();
       }
 
       /* Returns the route criteria for a given filter state.
-         If filterRoute is a group alias (e.g. "Pune All"), expands to individual routes. */
+         Priority: specific route > region > full OI/admin scope. */
       function activeRouteCrit(st){
         if(st&&st.filterRoute){
           const exp=ROUTE_EXPANSION[st.filterRoute];
           if(exp&&exp.length)return"("+exp.map(r=>`Route_Name == "${esc(r)}"`).join(" || ")+")";
           return`Route_Name == "${esc(st.filterRoute)}"`;
         }
-        return routeCrit(); // full expanded set (or all routes for admin)
+        if(st&&st.filterRegion&&REGION_MAP[st.filterRegion]){
+          const routes=REGION_MAP[st.filterRegion].flatMap(g=>ROUTE_EXPANSION[g]||[g]);
+          return"("+routes.map(r=>`Route_Name == "${esc(r)}"`).join(" || ")+")";
+        }
+        return routeCrit();
       }
 
       /* ─────────────────────────────────────────────────────────
@@ -554,7 +585,7 @@
       function addClosedBetween_ME(p,s){const r=getRangeFromState(s);addBetween(p,"Closed_Date",fmtDate(r.from),fmtDate(r.to));}
 
       function paramsFor(st){
-        const route=resolveRouteParam(st.filterRoute);
+        const route=resolveRouteParam(st);
         const p={};
         if(route)p.Route_Name=route; // omit if null (>6 routes or admin default)
         if(st.filterTechID && st.filterTechName)p.Service_Technician_Name=`[${st.filterTechName}]`;
@@ -562,7 +593,7 @@
         return p;
       }
       function paramsForMe(st){
-        const route=resolveRouteParam(st.filterRoute);
+        const route=resolveRouteParam(st);
         const p={};
         if(route)p.Route_Name=route;
         if(st.filterTechID && st.filterTechName)      p.Closed_Owner=`[${st.filterTechName}]`;
@@ -581,7 +612,7 @@
         $("#BreakdownClosed").off("click.r").on("click.r",()=>{const p=paramsFor(periodOther);p.Service_Request_Type="Breakdown";p.Status="Closed";addDueBetween(p,periodOther);openReport("Breakdown_Calls",p);});
         $("#PmAll").off("click.r").on("click.r",()=>{const p=paramsFor(periodOther);p.Service_Request_Type="Routine";p.Status="Current month due";addDueBetween(p,periodOther);openReport("Open_User_Service_Request",p);});
         $("#PmClosed").off("click.r").on("click.r",()=>{const p=paramsFor(periodOther);p.Service_Request_Type="Routine";p.Status="Closed";addDueBetween(p,periodOther);openReport("Closed_User_Service_Request",p);});
-        $("#PmOverdue").off("click.r").on("click.r",()=>{const p=paramsFor(periodOther);p.Service_Request_Type="Routine";p.Status="Overdue";openReport("Open_User_Service_Request",p);});
+        $("#PmOverdue").off("click.r").on("click.r",()=>{const p={};const r=routeParamValue();if(r)p.Route_Name=r;p.Service_Request_Type="Routine";p.Status="Overdue";openReport("Open_User_Service_Request",p);});
         $("#otherActive").off("click.r").on("click.r",()=>{const p=paramsFor(periodOther);p.Status="Closed";p.Status_op=OP_NOT_EQ;p.Service_Request_Type="[One Time Service,Repair,Inspection]";p.Service_Request_Type_op=26;addDueBetween(p,periodOther);openReport("Open_User_Service_Request",p);});
         $("#otherClosed").off("click.r").on("click.r",()=>{const p=paramsFor(periodOther);p.Status="Closed";p.Service_Request_Type="[One Time Service,Repair,Inspection]";p.Service_Request_Type_op=26;addDueBetween(p,periodOther);openReport("Closed_User_Service_Request",p);});
         $("#esnPending").off("click.r").on("click.r",()=>{const p=paramsFor(periodEsn);p.ESN_Status="Pending";openReport("My_ESN",p);});
@@ -811,7 +842,8 @@
           .catch(()=>{pmAll=0;setCount("#PmAll",0);Other_PMOverdue(done);});
       }
       function Other_PMOverdue(done){
-        ZOHO.CREATOR.API.getRecordCount({appName:applicationName,reportName:serviceReport,criteria:activeCrit(periodOther,`Service_Request_Type=="Routine" && Status=="Overdue"`)})
+        // Overdue is an absolute count — ignores all filter selections, uses full base route scope only
+        ZOHO.CREATOR.API.getRecordCount({appName:applicationName,reportName:serviceReport,criteria:`(${routeCrit()} && Service_Request_Type=="Routine" && Status=="Overdue")`})
           .then(r=>{pmOverdue=Number(r.result.records_count||0);setCount("#PmOverdue",pmOverdue);Other_PMClosed(done);})
           .catch(()=>{pmOverdue=0;setCount("#PmOverdue",0);Other_PMClosed(done);});
       }
@@ -870,11 +902,14 @@
         const $sel=$("#routeSelect").empty();
         if(isAdmin){
           $sel.append('<option value="">All Routes</option>');
+          const groupsToShow=(st.filterRegion&&REGION_MAP[st.filterRegion])
+            ?REGION_MAP[st.filterRegion]
+            :Object.keys(ROUTE_EXPANSION);
           const $grpRegions=$('<optgroup label="─ Combined Routes ─">');
-          Object.keys(ROUTE_EXPANSION).forEach(g=>$grpRegions.append(`<option value="${g}">${g}</option>`));
+          groupsToShow.forEach(g=>$grpRegions.append(`<option value="${g}">${g}</option>`));
           $sel.append($grpRegions);
           const $grpRoutes=$('<optgroup label="─ Individual Routes ─">');
-          getAllRoutes().forEach(r=>$grpRoutes.append(`<option value="${r}">${r}</option>`));
+          groupsToShow.forEach(g=>(ROUTE_EXPANSION[g]||[]).forEach(r=>$grpRoutes.append(`<option value="${r}">${r}</option>`)));
           $sel.append($grpRoutes);
         } else {
           const routes=ROUTE_EXPANSION[currentRoute]||(currentRoute?[currentRoute]:[]);
@@ -932,6 +967,39 @@
         }).catch(()=>{ $("#tlLoadingSpinner").hide(); });
       }
 
+      /* Reload TL dropdown scoped to the current modal filter context.
+         Priority: specific route > region > admin all / OI route. */
+      function loadModalTLDropdown(filterRoute, filterRegion, selectID){
+        const $sel=$("#tlSelect").empty().append('<option value="">All Team Leaders</option>');
+        $("#tlLoadingSpinner").show();
+        let crit;
+        if(filterRoute){
+          const exp=ROUTE_EXPANSION[filterRoute];
+          if(exp&&exp.length){
+            // group alias selected — TLs are stored under the group alias
+            crit=`Role=="Team Leader" && User_Status=="Active" && New_Route_Name=="${esc(filterRoute)}"`;
+          } else {
+            // individual route — find its parent group for TL lookup
+            const group=Object.keys(ROUTE_EXPANSION).find(k=>ROUTE_EXPANSION[k].includes(filterRoute));
+            const tlRoute=group||filterRoute;
+            crit=`Role=="Team Leader" && User_Status=="Active" && New_Route_Name=="${esc(tlRoute)}"`;
+          }
+        } else if(filterRegion&&REGION_MAP[filterRegion]){
+          const groups=REGION_MAP[filterRegion];
+          crit=`Role=="Team Leader" && User_Status=="Active" && (${groups.map(g=>`New_Route_Name=="${esc(g)}"`).join(" || ")})`;
+        } else if(isAdmin){
+          crit=`Role=="Team Leader" && User_Status=="Active"`;
+        } else {
+          crit=`Role=="Team Leader" && User_Status=="Active" && New_Route_Name=="${esc(currentRoute)}"`;
+        }
+        ZOHO.CREATOR.API.getAllRecords({appName:applicationName,reportName:userReport,criteria:crit,pageSize:200})
+          .then(res=>{
+            $("#tlLoadingSpinner").hide();
+            (res?.data||[]).forEach(r=>$sel.append(`<option value="${r.ID||""}">${r.Name||""}</option>`));
+            if(selectID)$sel.val(selectID);
+          }).catch(()=>{ $("#tlLoadingSpinner").hide(); });
+      }
+
       function openModal(){
         const st=getState(activeFilterTarget);
         const labels={other:"Other Calls",esn:"ESN",me:"Me"};
@@ -942,10 +1010,13 @@
         $(".date-range-field").toggle(isCustom);
         $("#dateFrom").val(isCustom?toInputDate(st.from):"");
         $("#dateTo").val(isCustom?toInputDate(st.to):"");
+        // Region — admin only
+        if(isAdmin){$("#regionField").show();$("#regionSelect").val(st.filterRegion||"");}
+        else{$("#regionField").hide();}
         // Route
         populateRouteSelect(st);
-        // TL dropdown — restore saved selection
-        $("#tlSelect").val(st.filterTLID||"");
+        // TL — reload scoped to current region/route context
+        loadModalTLDropdown(st.filterRoute||"", st.filterRegion||"", st.filterTLID||"");
         // Tech — load dropdown for current route and restore saved selection
         loadTechDropdown(st.filterRoute||"", st.filterTechID||"");
         // Show
@@ -974,9 +1045,21 @@
         const c=$(this).val()==="custom";$(".date-range-field").toggle(c);if(!c)$("#dateFrom,#dateTo").val("");
       });
 
-      /* Route change → reload tech dropdown for new route */
+      /* Region change → repopulate routes and reload TL/tech */
+      $("#regionSelect").on("change",function(){
+        const regionVal=$(this).val();
+        populateRouteSelect({filterRegion:regionVal,filterRoute:""});
+        $("#routeSelect").val("");
+        loadModalTLDropdown("",regionVal);
+        loadTechDropdown("");
+      });
+
+      /* Route change → reload TL and tech dropdowns for new route */
       $("#routeSelect").on("change",function(){
-        loadTechDropdown($(this).val());
+        const routeVal=$(this).val();
+        const regionVal=$("#regionSelect").val();
+        loadModalTLDropdown(routeVal,regionVal);
+        loadTechDropdown(routeVal);
       });
 
 
@@ -998,6 +1081,8 @@
           if(!f||!t){alert("Please select both From and To dates.");return;}
           st.from=f<=t?f:t;st.to=f<=t?t:f;
         } else{st.from=null;st.to=null;}
+        // Region (admin only)
+        st.filterRegion=isAdmin?($("#regionSelect").val()||""):"";
         // Route
         st.filterRoute=$("#routeSelect").val();
         // TL — read from select dropdown
